@@ -25,8 +25,9 @@ import {
 } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { parseRepoUrl, repoKey } from '@/lib/tracker/sources'
-import { newId, type TrackedRepo } from '@/lib/tracker/types'
+import { newId, type Category, type TrackedRepo } from '@/lib/tracker/types'
 
 /** New or edited repository fields; existing check state is preserved by the caller. */
 export interface RepoDraft {
@@ -34,10 +35,12 @@ export interface RepoDraft {
   name: string
   url: string
   relay: boolean
+  categoryId: string | null
 }
 
 interface ReposScreenProps {
   repos: TrackedRepo[]
+  categories: Category[]
   onBack: () => void
   onSave: (draft: RepoDraft) => Promise<void>
   onDelete: (id: string) => Promise<void>
@@ -48,16 +51,23 @@ interface FormState {
   name: string
   url: string
   relay: boolean
+  categoryId: string | null
 }
 
-export function ReposScreen({ repos, onBack, onSave, onDelete }: ReposScreenProps) {
+export function ReposScreen({ repos, categories, onBack, onSave, onDelete }: ReposScreenProps) {
   const [form, setForm] = useState<FormState | null>(null)
   const [deleteTarget, setDeleteTarget] = useState<TrackedRepo | null>(null)
   const [saving, setSaving] = useState(false)
 
-  const openAdd = () => setForm({ id: null, name: '', url: '', relay: false })
+  const openAdd = () => setForm({ id: null, name: '', url: '', relay: false, categoryId: null })
   const openEdit = (repo: TrackedRepo) =>
-    setForm({ id: repo.id, name: repo.name, url: repo.url, relay: repo.relay === true })
+    setForm({
+      id: repo.id,
+      name: repo.name,
+      url: repo.url,
+      relay: repo.relay === true,
+      categoryId: repo.categoryId ?? null,
+    })
   const closeForm = () => setForm(null)
 
   const parsed = form ? parseRepoUrl(form.url) : null
@@ -84,6 +94,7 @@ export function ReposScreen({ repos, onBack, onSave, onDelete }: ReposScreenProp
         name: form.name.trim(),
         url: form.url.trim(),
         relay: form.relay,
+        categoryId: form.categoryId,
       })
       closeForm()
     } finally {
@@ -186,6 +197,39 @@ export function ReposScreen({ repos, onBack, onSave, onDelete }: ReposScreenProp
               ) : parsed ? (
                 <p className="text-xs text-muted-foreground">
                   Detected: {parsed.owner}/{parsed.repo}
+                </p>
+              ) : null}
+            </div>
+            <div className="grid gap-2">
+              <Label htmlFor="repo-category">Category</Label>
+              <Select
+                value={form?.categoryId ?? 'none'}
+                onValueChange={(v) =>
+                  setForm((f) => (f ? { ...f, categoryId: v === 'none' ? null : v } : f))
+                }
+              >
+                <SelectTrigger id="repo-category">
+                  <SelectValue placeholder="No category" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="none">No category</SelectItem>
+                  {categories.map((c) => (
+                    <SelectItem key={c.id} value={c.id}>
+                      <span className="flex items-center gap-2">
+                        <span
+                          className="inline-block h-2.5 w-2.5 shrink-0 rounded-full"
+                          style={{ backgroundColor: c.color }}
+                          aria-hidden
+                        />
+                        {c.name}
+                      </span>
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              {categories.length === 0 ? (
+                <p className="text-xs text-muted-foreground">
+                  No categories yet — create them via Manage → Categories (header menu).
                 </p>
               ) : null}
             </div>

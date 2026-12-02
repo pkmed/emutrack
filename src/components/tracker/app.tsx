@@ -1,7 +1,7 @@
 'use client'
 
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Database, EllipsisVertical } from 'lucide-react'
+import { Database, EllipsisVertical, Tags } from 'lucide-react'
 import { toast } from 'sonner'
 
 import { Button } from '@/components/ui/button'
@@ -15,34 +15,54 @@ import {
 } from '@/components/ui/dialog'
 import { Label } from '@/components/ui/label'
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu'
 import { Toaster } from '@/components/ui/sonner'
 import { DetailsScreen } from '@/components/tracker/details-screen'
 import { MainScreen } from '@/components/tracker/main-screen'
 import { ReposScreen, type RepoDraft } from '@/components/tracker/repos-screen'
 import { SettingsScreen } from '@/components/tracker/settings-screen'
+import { CategoriesScreen, type CategoryDraft } from '@/components/tracker/categories-screen'
 import { ThemeToggle } from '@/components/tracker/theme-toggle'
 import { fetchLatestRelease, repoKey } from '@/lib/tracker/sources'
 import { loadScraperApiKey } from '@/lib/tracker/settings'
 import {
+  deleteCategory as dbDeleteCategory,
   deleteRepo as dbDeleteRepo,
+  loadCategories,
   loadRepos,
+  replaceAllCategories,
   replaceAllRepos,
+  saveCategory as dbSaveCategory,
   saveRepo as dbSaveRepo,
 } from '@/lib/tracker/storage'
+import { isValidHex } from '@/lib/tracker/colors'
 import {
   newId,
+  type Category,
   type ExportConfig,
+  type ExportedCategory,
   type ExportedRepo,
   type TrackedRepo,
 } from '@/lib/tracker/types'
 
-type View = { name: 'main' } | { name: 'repos' } | { name: 'settings' } | { name: 'details'; repoId: string }
+type View =
+  | { name: 'main' }
+  | { name: 'repos' }
+  | { name: 'categories' }
+  | { name: 'settings' }
+  | { name: 'details'; repoId: string }
 
 interface PendingImport {
   repos: ExportedRepo[]
+  categories: ExportedCategory[]
 }
 
-function repoFromExport(e: ExportedRepo): TrackedRepo {
+function repoFromExport(e: ExportedRepo, categoryId: string | null): TrackedRepo {
   const tag = e.lastAcknowledgedVersion
   return {
     id: newId(),
@@ -61,10 +81,13 @@ function repoFromExport(e: ExportedRepo): TrackedRepo {
     lastError: null,
     lastStatus: 'idle',
     relay: e.relay === true,
+    categoryId,
   }
 }
 
-function validateImportFile(json: unknown): { ok: true; repos: ExportedRepo[] } | { ok: false; error: string } {
+function validateImportFile(
+  json: unknown
+): { ok: true; repos: ExportedRepo[]; categories: ExportedCategory[] } | { ok: false; error: string } {
   if (typeof json !== 'object' || json === null || Array.isArray(json)) {
     return { ok: false, error: 'Not a valid configuration file (expected a JSON object).' }
   }
@@ -75,6 +98,32 @@ function validateImportFile(json: unknown): { ok: true; repos: ExportedRepo[] } 
   if (!Array.isArray(obj.repositories)) {
     return { ok: false, error: 'Missing "repositories" array.' }
   }
+
+  // Categories are optional (files from versions before categories don't
+  // have them). Colors must be #rrggbb — what the color picker produces.
+  const categories: ExportedCategory[] = []
+  if (obj.categories !== undefined && obj.categories !== null) {
+    if (!Array.isArray(obj.categories)) {
+      return { ok: false, error: '"categories" must be an array.' }
+    }
+    const seenNames = new Set<string>()
+    for (let i = 0; i < obj.categories.length; i++) {
+      const item = obj.categories[i] as Record<string, unknown> | null
+      if (typeof item !== 'object' || item === null) {
+        return { ok: false, error: `Category #${i + 1} is not an object.` }
+      }
+      const name = typeof item.name === 'string' ? item.name.trim() : ''
+      if (!name) return { ok: false, error: `Category #${i + 1} is missing a name.` }
+      if (!isValidHex(item.color)) {
+        return { ok: false, error: `Category "${name}" does not have a valid #rrggbb color.` }
+      }
+      const key = name.toLowerCase()
+      if (seenNames.has(key)) continue // tolerate duplicates, keep the first
+      seenNames.add(key)
+      categories.push({ name, color: item.color })
+    }
+  }
+
   const out: ExportedRepo[] = []
   for (let i = 0; i < obj.repositories.length; i++) {
     const item = obj.repositories[i] as Record<string, unknown> | null
@@ -97,24 +146,31 @@ function validateImportFile(json: unknown): { ok: true; repos: ExportedRepo[] } 
       lastAcknowledgedPublishedAt:
         typeof item.lastAcknowledgedPublishedAt === 'string' ? item.lastAcknowledgedPublishedAt : null,
       relay: item.relay === true,
+      category:
+        typeof item.category === 'string' && item.category.trim().length > 0
+          ? item.category.trim()
+          : null,
     })
   }
-  return { ok: true, repos: out }
+  return { ok: true, repos: out, categories }
 }
 
 export default function EmuTrackApp() {
   const [repos, setRepos] = useState<TrackedRepo[]>([])
+  const [categories, setCategories] = useState<Category[]>([])
   const [loaded, setLoaded] = useState(false)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [view, setView] = useState<View>({ name: 'main' })
-  const [checkingAll, setCheckingAll] = useState(false)
+  const [bulkIds, setBulkIds] = useState<ReadonlySet<string>>(new Set())
+  const [bulkIsAll, setBulkIsAll] = useState(false)
   const [checkingIds, setCheckingIds] = useState<ReadonlySet<string>>(new Set())
   const [pendingImport, setPendingImport] = useState<PendingImport | null>(null)
   const [importMode, setImportMode] = useState<'merge' | 'replace'>('merge')
 
   // Mirrors of state for use inside stable async callbacks.
   const reposRef = useRef<TrackedRepo[]>([])
-  const checkingRef = useRef(false)
+  const categoriesRef = useRef<Category[]>([])
+  const bulkRef = useRef(false)
   const checkingIdsRef = useRef<Set<string>>(new Set())
   const fileInputRef = useRef<HTMLInputElement>(null)
 
@@ -124,17 +180,26 @@ export default function EmuTrackApp() {
     setRepos(sorted)
   }, [])
 
+  const applyCategories = useCallback((next: Category[]) => {
+    const ordered = [...next].sort(
+      (a, b) => a.createdAt - b.createdAt || a.name.localeCompare(b.name)
+    )
+    categoriesRef.current = ordered
+    setCategories(ordered)
+  }, [])
+
   useEffect(() => {
-    loadRepos()
-      .then((rows) => {
+    Promise.all([loadRepos(), loadCategories()])
+      .then(([rows, cats]) => {
         applyRepos(rows)
+        applyCategories(cats)
         setLoaded(true)
       })
       .catch((err: unknown) => {
         setLoadError(err instanceof Error ? err.message : 'Failed to open local storage.')
         setLoaded(true)
       })
-  }, [applyRepos])
+  }, [applyRepos, applyCategories])
 
   /* ------------------------------ mutations ------------------------------ */
 
@@ -157,7 +222,12 @@ export default function EmuTrackApp() {
     async (draft: RepoDraft) => {
       const existing = reposRef.current.find((r) => r.id === draft.id)
       if (existing) {
-        await mutateRepo(draft.id, { name: draft.name, url: draft.url, relay: draft.relay })
+        await mutateRepo(draft.id, {
+          name: draft.name,
+          url: draft.url,
+          relay: draft.relay,
+          categoryId: draft.categoryId,
+        })
         toast.success('Repository updated')
       } else {
         const repo: TrackedRepo = {
@@ -170,6 +240,7 @@ export default function EmuTrackApp() {
           lastError: null,
           lastStatus: 'idle',
           relay: draft.relay,
+          categoryId: draft.categoryId,
         }
         applyRepos([...reposRef.current, repo])
         try {
@@ -231,15 +302,25 @@ export default function EmuTrackApp() {
     [mutateRepo]
   )
 
-  const checkAll = useCallback(async () => {
-    if (checkingRef.current) return
-    checkingRef.current = true
-    setCheckingAll(true)
-    const ids = reposRef.current.map((r) => r.id)
-    await Promise.allSettled(ids.map((id) => checkRepo(id)))
-    checkingRef.current = false
-    setCheckingAll(false)
-  }, [checkRepo])
+  /**
+   * Bulk check (global "Check updates" or per-category). One bulk run at a
+   * time; per-repo checks already in flight are skipped and left to finish.
+   */
+  const checkMany = useCallback(
+    async (ids: string[]) => {
+      if (bulkRef.current) return
+      const targets = ids.filter((id) => reposRef.current.some((r) => r.id === id))
+      if (targets.length === 0) return
+      bulkRef.current = true
+      setBulkIsAll(targets.length === reposRef.current.length)
+      const runnable = targets.filter((id) => !checkingIdsRef.current.has(id))
+      setBulkIds(new Set(runnable))
+      await Promise.allSettled(runnable.map((id) => checkRepo(id)))
+      bulkRef.current = false
+      setBulkIds(new Set())
+    },
+    [checkRepo]
+  )
 
   const markSeen = useCallback(
     (id: string) => {
@@ -258,21 +339,92 @@ export default function EmuTrackApp() {
     [mutateRepo]
   )
 
+  /* ------------------------------ categories ----------------------------- */
+
+  const handleSaveCategory = useCallback(
+    async (draft: CategoryDraft) => {
+      // Defense in depth against double-submits: the form validates too,
+      // but state may not have re-rendered between two rapid saves.
+      const duplicate = categoriesRef.current.find(
+        (c) => c.id !== draft.id && c.name.toLowerCase() === draft.name.trim().toLowerCase()
+      )
+      if (duplicate) {
+        toast.error(`A category named "${duplicate.name}" already exists.`)
+        return
+      }
+      const existing = categoriesRef.current.find((c) => c.id === draft.id)
+      const category: Category = existing
+        ? { ...existing, name: draft.name, color: draft.color }
+        : { id: draft.id, name: draft.name, color: draft.color, createdAt: Date.now() }
+      applyCategories(
+        existing
+          ? categoriesRef.current.map((c) => (c.id === draft.id ? category : c))
+          : [...categoriesRef.current, category]
+      )
+      try {
+        await dbSaveCategory(category)
+        toast.success(existing ? 'Category updated' : 'Category added')
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : 'Could not save to local storage.')
+      }
+    },
+    [applyCategories]
+  )
+
+  const handleDeleteCategory = useCallback(
+    async (id: string) => {
+      const affected = reposRef.current.filter((r) => r.categoryId === id)
+      // Repos survive deletion — they simply become uncategorized.
+      const nextRepos = reposRef.current.map((r) =>
+        r.categoryId === id ? { ...r, categoryId: null } : r
+      )
+      applyRepos(nextRepos)
+      applyCategories(categoriesRef.current.filter((c) => c.id !== id))
+      try {
+        await Promise.allSettled(affected.map((r) => dbSaveRepo({ ...r, categoryId: null })))
+        await dbDeleteCategory(id)
+        toast.success(
+          affected.length > 0
+            ? `Category deleted — ${affected.length} ${
+                affected.length === 1 ? 'repository is' : 'repositories are'
+              } now uncategorized`
+            : 'Category deleted'
+        )
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : 'Could not delete from local storage.')
+      }
+    },
+    [applyCategories, applyRepos]
+  )
+
   /* --------------------------- import / export --------------------------- */
 
   const exportConfig = useCallback(() => {
+    const categoryById = new Map(categoriesRef.current.map((c) => [c.id, c]))
     const config: ExportConfig = {
       version: 1,
       exportedAt: new Date().toISOString(),
-      repositories: reposRef.current.map((r) => ({
-        name: r.name,
-        url: r.url,
-        lastAcknowledgedVersion: r.acknowledged?.tag ?? null,
-        lastAcknowledgedReleaseId: r.acknowledged?.releaseId ?? null,
-        lastAcknowledgedTitle: r.acknowledged?.title ?? null,
-        lastAcknowledgedPublishedAt: r.acknowledged?.publishedAt ?? null,
-        ...(r.relay ? { relay: true } : {}),
-      })),
+      ...(categoriesRef.current.length > 0
+        ? {
+            categories: categoriesRef.current.map((c) => ({
+              name: c.name,
+              color: c.color,
+            })),
+          }
+        : {}),
+      repositories: reposRef.current.map((r) => {
+        const catName = r.categoryId ? (categoryById.get(r.categoryId)?.name ?? null) : null
+        return {
+          name: r.name,
+          url: r.url,
+          lastAcknowledgedVersion: r.acknowledged?.tag ?? null,
+          lastAcknowledgedReleaseId: r.acknowledged?.releaseId ?? null,
+          lastAcknowledgedTitle: r.acknowledged?.title ?? null,
+          lastAcknowledgedPublishedAt: r.acknowledged?.publishedAt ?? null,
+          ...(r.relay ? { relay: true } : {}),
+          category: catName,
+        }
+      }),
     }
     const blob = new Blob([JSON.stringify(config, null, 2)], { type: 'application/json' })
     const url = URL.createObjectURL(blob)
@@ -305,18 +457,57 @@ export default function EmuTrackApp() {
       return
     }
     setImportMode('merge')
-    setPendingImport({ repos: parsed.repos })
+    setPendingImport({ repos: parsed.repos, categories: parsed.categories })
   }, [])
 
   const applyImport = useCallback(
     async (mode: 'merge' | 'replace') => {
       if (!pendingImport) return
       try {
+        // Resolve categories first: merge keeps existing ones (matched by
+        // name — existing colors win), replace rebuilds them from the file.
+        let nextCategories = categoriesRef.current
         if (mode === 'replace') {
-          const next = pendingImport.repos.map(repoFromExport)
+          nextCategories = pendingImport.categories.map((c, i) => ({
+            id: newId(),
+            name: c.name,
+            color: c.color,
+            createdAt: Date.now() + i, // keep file order stable
+          }))
+        } else {
+          const byName = new Map(nextCategories.map((c) => [c.name.toLowerCase(), c]))
+          const additions: Category[] = []
+          for (const c of pendingImport.categories) {
+            const key = c.name.toLowerCase()
+            if (!byName.has(key)) {
+              const created: Category = {
+                id: newId(),
+                name: c.name,
+                color: c.color,
+                createdAt: Date.now() + additions.length,
+              }
+              byName.set(key, created)
+              additions.push(created)
+            }
+          }
+          if (additions.length > 0) {
+            nextCategories = [...nextCategories, ...additions]
+            await replaceAllCategories(nextCategories)
+          }
+        }
+        const categoryIdByName = new Map(nextCategories.map((c) => [c.name.toLowerCase(), c.id]))
+        const resolveCategory = (name: string | null | undefined): string | null =>
+          name ? (categoryIdByName.get(name.toLowerCase()) ?? null) : null
+
+        if (mode === 'replace') {
+          const next = pendingImport.repos.map((e) => repoFromExport(e, resolveCategory(e.category)))
+          await replaceAllCategories(nextCategories)
           await replaceAllRepos(next)
+          applyCategories(nextCategories)
           applyRepos(next)
-          toast.success(`Configuration replaced (${next.length} ${next.length === 1 ? 'repository' : 'repositories'})`)
+          toast.success(
+            `Configuration replaced (${next.length} ${next.length === 1 ? 'repository' : 'repositories'})`
+          )
         } else {
           const merged = [...reposRef.current]
           const keys = new Set(merged.map((r) => repoKey(r.url)).filter((k): k is string => k !== null))
@@ -329,10 +520,11 @@ export default function EmuTrackApp() {
               continue
             }
             if (key) keys.add(key)
-            merged.push(repoFromExport(e))
+            merged.push(repoFromExport(e, resolveCategory(e.category)))
             added += 1
           }
           await replaceAllRepos(merged)
+          applyCategories(nextCategories)
           applyRepos(merged)
           toast.success(
             added > 0
@@ -347,7 +539,7 @@ export default function EmuTrackApp() {
         setPendingImport(null)
       }
     },
-    [applyRepos, pendingImport]
+    [applyCategories, applyRepos, pendingImport]
   )
 
   /* -------------------------------- render ------------------------------- */
@@ -384,15 +576,24 @@ export default function EmuTrackApp() {
           </button>
           <div className="flex items-center gap-1">
             <ThemeToggle />
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={() => setView({ name: 'repos' })}
-              aria-label="Manage repositories"
-            >
-              <Database className="h-5 w-5" aria-hidden />
-              <span className="hidden sm:inline">Repos</span>
-            </Button>
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button variant="ghost" size="sm" aria-label="Manage repositories and categories">
+                  <Database className="h-5 w-5" aria-hidden />
+                  <span className="hidden sm:inline">Manage</span>
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end">
+                <DropdownMenuItem onClick={() => setView({ name: 'repos' })}>
+                  <Database className="h-4 w-4" aria-hidden />
+                  Repos
+                </DropdownMenuItem>
+                <DropdownMenuItem onClick={() => setView({ name: 'categories' })}>
+                  <Tags className="h-4 w-4" aria-hidden />
+                  Categories
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
             <Button
               variant="ghost"
               size="icon"
@@ -412,10 +613,12 @@ export default function EmuTrackApp() {
           ) : effectiveView.name === 'main' ? (
             <MainScreen
               repos={repos}
+              categories={categories}
               loaded={loaded}
-              checkingAll={checkingAll}
+              bulkIds={bulkIds}
+              bulkIsAll={bulkIsAll}
               checkingIds={checkingIds}
-              onCheckAll={() => void checkAll()}
+              onCheckMany={(ids) => void checkMany(ids)}
               onCheckRepo={(id) => void checkRepo(id)}
               onMarkSeen={markSeen}
               onOpenDetails={(id) => setView({ name: 'details', repoId: id })}
@@ -424,9 +627,18 @@ export default function EmuTrackApp() {
           ) : effectiveView.name === 'repos' ? (
             <ReposScreen
               repos={repos}
+              categories={categories}
               onBack={() => setView({ name: 'main' })}
               onSave={handleSaveRepo}
               onDelete={handleDeleteRepo}
+            />
+          ) : effectiveView.name === 'categories' ? (
+            <CategoriesScreen
+              categories={categories}
+              repos={repos}
+              onBack={() => setView({ name: 'main' })}
+              onSave={handleSaveCategory}
+              onDelete={handleDeleteCategory}
             />
           ) : effectiveView.name === 'settings' ? (
             <SettingsScreen
@@ -438,6 +650,7 @@ export default function EmuTrackApp() {
             detailsRepo && (
               <DetailsScreen
                 repo={detailsRepo}
+                category={categories.find((c) => c.id === detailsRepo.categoryId) ?? null}
                 checking={checkingIds.has(detailsRepo.id)}
                 onBack={() => setView({ name: 'main' })}
                 onCheck={(id) => void checkRepo(id)}

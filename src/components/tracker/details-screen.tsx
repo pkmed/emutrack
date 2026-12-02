@@ -19,20 +19,43 @@ import { Card, CardContent } from '@/components/ui/card'
 import { Label } from '@/components/ui/label'
 import { Switch } from '@/components/ui/switch'
 import { formatDate, formatSize, isApkAsset, timeAgo } from '@/lib/tracker/format'
-import { isPending, type TrackedRepo } from '@/lib/tracker/types'
+import { readableTextColor } from '@/lib/tracker/colors'
+import { isPending, type Category, type TrackedRepo } from '@/lib/tracker/types'
 
 interface DetailsScreenProps {
   repo: TrackedRepo
+  category: Category | null
   checking: boolean
   onBack: () => void
   onCheck: (id: string) => void
   onMarkSeen: (id: string) => void
 }
 
-export function DetailsScreen({ repo, checking, onBack, onCheck, onMarkSeen }: DetailsScreenProps) {
+/** Colored pill used to show the repo's category next to the release title. */
+function CategoryBadge({ category }: { category: Category }) {
+  return (
+    <span
+      className="inline-flex shrink-0 items-center rounded-full px-2.5 py-0.5 text-xs font-medium"
+      style={{ backgroundColor: category.color, color: readableTextColor(category.color) }}
+    >
+      {category.name}
+    </span>
+  )
+}
+
+export function DetailsScreen({
+  repo,
+  category,
+  checking,
+  onBack,
+  onCheck,
+  onMarkSeen,
+}: DetailsScreenProps) {
   const [apkOnly, setApkOnly] = useState(true)
   const latest = repo.latest
   const pending = isPending(repo)
+  /** True when the release renders its own title line (badge goes left of it). */
+  const hasTitle = Boolean(latest?.title && latest.title !== latest.tag)
 
   const assets = latest?.assets ?? []
   const visibleAssets = apkOnly ? assets.filter((a) => isApkAsset(a.name)) : assets
@@ -100,6 +123,7 @@ export function DetailsScreen({ repo, checking, onBack, onCheck, onMarkSeen }: D
           <Card>
             <CardContent className="flex flex-col gap-3 p-4">
               <div className="flex flex-wrap items-center gap-2">
+                {category && !hasTitle && <CategoryBadge category={category} />}
                 <Badge variant="secondary" className="font-mono">
                   {latest.tag}
                 </Badge>
@@ -112,7 +136,10 @@ export function DetailsScreen({ repo, checking, onBack, onCheck, onMarkSeen }: D
               </div>
 
               {latest.title && latest.title !== latest.tag && (
-                <h2 className="text-base font-semibold leading-snug">{latest.title}</h2>
+                <div className="flex flex-wrap items-center gap-2">
+                  {category && <CategoryBadge category={category} />}
+                  <h2 className="text-base font-semibold leading-snug">{latest.title}</h2>
+                </div>
               )}
 
               <p className="flex items-center gap-1.5 text-sm text-muted-foreground">

@@ -37,6 +37,17 @@ export interface ReleaseInfo {
 
 export type CheckStatus = 'idle' | 'ok' | 'empty' | 'error'
 
+/** A user-defined grouping for repositories (name + accent color). */
+export interface Category {
+  id: string
+  /** Trimmed, unique (case-insensitive) display name. */
+  name: string
+  /** Hex color like "#22c55e" picked in the color picker. */
+  color: string
+  /** Creation timestamp — keeps tab order stable (creation order). */
+  createdAt: number
+}
+
 export interface TrackedRepo {
   id: string
   name: string
@@ -57,13 +68,22 @@ export interface TrackedRepo {
    * compatibility; the UI presents it as "Fetch via ScraperAPI".
    */
   relay?: boolean
+  /** Optional category grouping; null/undefined means uncategorized. */
+  categoryId?: string | null
 }
 
-/** JSON backup schema (spec version 1). */
+/** JSON backup schema (spec version 1 — extended additively with categories). */
 export interface ExportConfig {
   version: 1
   exportedAt: string
+  /** Optional since v1 files predate categories; v1 readers ignore unknown fields. */
+  categories?: ExportedCategory[]
   repositories: ExportedRepo[]
+}
+
+export interface ExportedCategory {
+  name: string
+  color: string
 }
 
 export interface ExportedRepo {
@@ -76,6 +96,8 @@ export interface ExportedRepo {
   /** Optional device-local preference, carried along additively (v1 readers ignore unknown fields).
    *  Legacy name for the "Fetch via ScraperAPI" toggle. */
   relay?: boolean
+  /** Category this repo belongs to, referenced by name; null/absent = uncategorized. */
+  category?: string | null
 }
 
 /** A release is pending when its identity differs from the last acknowledged one. */
