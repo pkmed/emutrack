@@ -14,12 +14,12 @@ interface MainScreenProps {
   repos: TrackedRepo[]
   categories: Category[]
   loaded: boolean
-  /** Repositories part of the running bulk check (global or per-category). */
+  /** Repositories part of the running bulk check (global or per-tab). */
   bulkIds: ReadonlySet<string>
-  /** True while the bulk check covers every repository. */
-  bulkIsAll: boolean
+  /** Tab key the running bulk was started from ('all' | 'uncategorized' | 'cat:<id>'); null when idle. */
+  bulkScopeKey: string | null
   checkingIds: ReadonlySet<string>
-  onCheckMany: (ids: string[]) => void
+  onCheckMany: (ids: string[], scopeKey?: string) => void
   onCheckRepo: (id: string) => void
   onMarkSeen: (id: string) => void
   onOpenDetails: (id: string) => void
@@ -58,6 +58,19 @@ function scopeIds(tab: Tab, repos: TrackedRepo[]): TrackedRepo[] {
   if (tab.kind === 'all') return repos
   if (tab.kind === 'uncategorized') return repos.filter((r) => !r.categoryId)
   return repos.filter((r) => r.categoryId === tab.id)
+}
+
+/**
+ * Repositories with unseen releases always float to the top; both groups
+ * (pending and seen) are ordered by name ascending.
+ */
+function sortPendingFirst(repos: TrackedRepo[]): TrackedRepo[] {
+  return [...repos].sort((a, b) => {
+    const pa = isPending(a) ? 0 : 1
+    const pb = isPending(b) ? 0 : 1
+    if (pa !== pb) return pa - pb
+    return a.name.localeCompare(b.name)
+  })
 }
 
 function statusLine(repo: TrackedRepo, checking: boolean): { text: string; error: boolean } {
@@ -113,7 +126,7 @@ export function MainScreen({
   categories,
   loaded,
   bulkIds,
-  bulkIsAll,
+  bulkScopeKey,
   checkingIds,
   onCheckMany,
   onCheckRepo,
@@ -154,7 +167,6 @@ export function MainScreen({
 
   const hasCategories = categories.length > 0
   const uncategorizedCount = repos.filter((r) => !r.categoryId).length
-  const pendingCount = repos.filter(isPending).length
   const bulkActive = bulkIds.size > 0
 
   // Tabs exist only once the user has created categories; before that the
@@ -187,39 +199,19 @@ export function MainScreen({
 
   const scoped = scopeIds(activeTab, repos)
   const needle = query.trim().toLowerCase()
-  const filtered =
+  const filtered = sortPendingFirst(
     needle.length > 0
       ? scoped.filter(
           (r) => r.name.toLowerCase().includes(needle) || r.url.toLowerCase().includes(needle)
         )
       : scoped
-  const pendingInScope = scoped.filter(isPending).length
+  )
   const scopeIdList = scoped.map((r) => r.id)
+  const activeScopeKey = tabKey(activeTab)
+  const checkingThisTab = bulkScopeKey === activeScopeKey
 
   return (
     <div className="py-4">
-      <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <p className="text-sm text-muted-foreground" aria-live="polite">
-          {bulkIsAll
-            ? 'Checking all repositories…'
-            : pendingCount > 0
-              ? `${pendingCount} of ${repos.length} ${repos.length === 1 ? 'repository has' : 'repositories have'} unseen releases`
-              : 'All releases acknowledged'}
-        </p>
-        <Button
-          onClick={() => onCheckMany(repos.map((r) => r.id))}
-          disabled={bulkActive}
-          className="w-full sm:w-auto"
-        >
-          {bulkIsAll ? (
-            <Loader2 className="h-4 w-4 animate-spin" aria-hidden />
-          ) : (
-            <RefreshCw className="h-4 w-4" aria-hidden />
-          )}
-          Check updates
-        </Button>
-      </div>
-
       {hasCategories && (
         <div
           className="scrollbar-thin mb-4 flex gap-1 overflow-x-auto border-b"
@@ -243,49 +235,49 @@ export function MainScreen({
         </div>
       )}
 
-      {hasCategories && (
-        <div role="tabpanel" aria-label={`${tabLabel(activeTab, categories)} tab`} className="mb-4">
-          <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-            <div className="relative sm:max-w-xs sm:flex-1">
-              <Search
-                className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground"
-                aria-hidden
-              />
-              <Input
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-                placeholder="Filter by name or URL"
-                className="pl-8 pr-8"
-                aria-label="Filter repositories by name or URL"
-              />
-              {query.length > 0 && (
-                <button
-                  type="button"
-                  className="absolute right-1.5 top-1/2 flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded-md text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
-                  onClick={() => setQuery('')}
-                  aria-label="Clear filter"
-                >
-                  <X className="h-4 w-4" aria-hidden />
-                </button>
-              )}
-            </div>
-            <Button
-              variant="outline"
-              onClick={() => onCheckMany(scopeIdList)}
-              disabled={bulkActive || scopeIdList.length === 0}
-              className="w-full sm:w-auto"
+      <div className="mb-4 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+        <div className="relative sm:max-w-xs sm:flex-1">
+          <Search
+            className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground"
+            aria-hidden
+          />
+          <Input
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="Filter by name or URL"
+            className="pl-8 pr-8"
+            aria-label="Filter repositories by name or URL"
+          />
+          {query.length > 0 && (
+            <button
+              type="button"
+              className="absolute right-1.5 top-1/2 flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded-md text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+              onClick={() => setQuery('')}
+              aria-label="Clear filter"
             >
-              {!bulkIsAll && bulkActive ? (
-                <Loader2 className="h-4 w-4 animate-spin" aria-hidden />
-              ) : (
-                <RefreshCw className="h-4 w-4" aria-hidden />
-              )}
-              {activeTab.kind === 'all' ? 'Check all updates' : 'Check category updates'}
-            </Button>
-          </div>
+              <X className="h-4 w-4" aria-hidden />
+            </button>
+          )}
         </div>
-      )}
+        <Button
+          variant="outline"
+          onClick={() => onCheckMany(scopeIdList, activeScopeKey)}
+          disabled={bulkActive || scopeIdList.length === 0}
+          className="w-full sm:w-auto"
+        >
+          {checkingThisTab ? (
+            <Loader2 className="h-4 w-4 animate-spin" aria-hidden />
+          ) : (
+            <RefreshCw className="h-4 w-4" aria-hidden />
+          )}
+          {activeTab.kind === 'all' ? 'Check all updates' : 'Check category updates'}
+        </Button>
+      </div>
 
+      <div
+        role={hasCategories ? 'tabpanel' : undefined}
+        aria-label={hasCategories ? `${tabLabel(activeTab, categories)} tab` : undefined}
+      >
       {filtered.length === 0 ? (
         <Card>
           <CardContent className="p-8 text-center text-sm text-muted-foreground">
@@ -384,6 +376,7 @@ export function MainScreen({
           })}
         </ul>
       )}
+      </div>
     </div>
   )
 }

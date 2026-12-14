@@ -42,6 +42,7 @@ import {
 } from '@/lib/tracker/storage'
 import { isValidHex } from '@/lib/tracker/colors'
 import {
+  isPending,
   newId,
   type Category,
   type ExportConfig,
@@ -162,7 +163,8 @@ export default function EmuTrackApp() {
   const [loadError, setLoadError] = useState<string | null>(null)
   const [view, setView] = useState<View>({ name: 'main' })
   const [bulkIds, setBulkIds] = useState<ReadonlySet<string>>(new Set())
-  const [bulkIsAll, setBulkIsAll] = useState(false)
+  /** Tab key the running bulk was started from; null when idle. */
+  const [bulkScopeKey, setBulkScopeKey] = useState<string | null>(null)
   const [checkingIds, setCheckingIds] = useState<ReadonlySet<string>>(new Set())
   const [pendingImport, setPendingImport] = useState<PendingImport | null>(null)
   const [importMode, setImportMode] = useState<'merge' | 'replace'>('merge')
@@ -303,21 +305,53 @@ export default function EmuTrackApp() {
   )
 
   /**
-   * Bulk check (global "Check updates" or per-category). One bulk run at a
-   * time; per-repo checks already in flight are skipped and left to finish.
+   * Bulk check (from the active tab's button — All, Uncategorized, or a
+   * category). One bulk run at a time; per-repo checks already in flight are
+   * skipped and left to finish. Always resets its own state and announces
+   * the outcome with a toast.
    */
   const checkMany = useCallback(
-    async (ids: string[]) => {
+    async (ids: string[], scopeKey?: string) => {
       if (bulkRef.current) return
       const targets = ids.filter((id) => reposRef.current.some((r) => r.id === id))
       if (targets.length === 0) return
       bulkRef.current = true
-      setBulkIsAll(targets.length === reposRef.current.length)
+      setBulkScopeKey(scopeKey ?? null)
       const runnable = targets.filter((id) => !checkingIdsRef.current.has(id))
       setBulkIds(new Set(runnable))
-      await Promise.allSettled(runnable.map((id) => checkRepo(id)))
-      bulkRef.current = false
-      setBulkIds(new Set())
+      try {
+        await Promise.allSettled(runnable.map((id) => checkRepo(id)))
+      } finally {
+        // Reset unconditionally — a stuck spinner here was exactly the old
+        // "Checking all repositories…" bug.
+        bulkRef.current = false
+        setBulkIds(new Set())
+        setBulkScopeKey(null)
+      }
+
+      // Completion pop-up with a short summary of this run.
+      const checked = runnable
+        .map((id) => reposRef.current.find((r) => r.id === id))
+        .filter((r): r is TrackedRepo => Boolean(r))
+      if (checked.length === 0) return
+      const failed = checked.filter((r) => r.lastStatus === 'error').length
+      const withNew = checked.filter(isPending).length
+      const noun = checked.length === 1 ? 'repository' : 'repositories'
+      if (failed === checked.length) {
+        toast.error(`Update check failed for all ${checked.length} ${noun}`)
+      } else if (withNew > 0) {
+        const message = `${withNew} ${withNew === 1 ? 'repository has' : 'repositories have'} new releases${
+          failed > 0 ? ` · ${failed} ${failed === 1 ? 'check' : 'checks'} failed` : ''
+        }`
+        if (failed > 0) toast.warning(message)
+        else toast.success(message)
+      } else {
+        const message = `All releases up to date${
+          failed > 0 ? ` · ${failed} ${failed === 1 ? 'check' : 'checks'} failed` : ''
+        }`
+        if (failed > 0) toast.warning(message)
+        else toast.success(message)
+      }
     },
     [checkRepo]
   )
@@ -616,9 +650,9 @@ export default function EmuTrackApp() {
               categories={categories}
               loaded={loaded}
               bulkIds={bulkIds}
-              bulkIsAll={bulkIsAll}
+              bulkScopeKey={bulkScopeKey}
               checkingIds={checkingIds}
-              onCheckMany={(ids) => void checkMany(ids)}
+              onCheckMany={(ids, scopeKey) => void checkMany(ids, scopeKey)}
               onCheckRepo={(id) => void checkRepo(id)}
               onMarkSeen={markSeen}
               onOpenDetails={(id) => setView({ name: 'details', repoId: id })}
