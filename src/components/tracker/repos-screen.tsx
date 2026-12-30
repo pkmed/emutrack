@@ -12,6 +12,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
 import { Checkbox } from '@/components/ui/checkbox'
@@ -36,6 +37,7 @@ export interface RepoDraft {
   url: string
   relay: boolean
   categoryId: string | null
+  paused: boolean
 }
 
 interface ReposScreenProps {
@@ -52,6 +54,7 @@ interface FormState {
   url: string
   relay: boolean
   categoryId: string | null
+  paused: boolean
 }
 
 export function ReposScreen({ repos, categories, onBack, onSave, onDelete }: ReposScreenProps) {
@@ -59,7 +62,7 @@ export function ReposScreen({ repos, categories, onBack, onSave, onDelete }: Rep
   const [deleteTarget, setDeleteTarget] = useState<TrackedRepo | null>(null)
   const [saving, setSaving] = useState(false)
 
-  const openAdd = () => setForm({ id: null, name: '', url: '', relay: false, categoryId: null })
+  const openAdd = () => setForm({ id: null, name: '', url: '', relay: false, categoryId: null, paused: false })
   const openEdit = (repo: TrackedRepo) =>
     setForm({
       id: repo.id,
@@ -67,6 +70,7 @@ export function ReposScreen({ repos, categories, onBack, onSave, onDelete }: Rep
       url: repo.url,
       relay: repo.relay === true,
       categoryId: repo.categoryId ?? null,
+      paused: repo.paused === true,
     })
   const closeForm = () => setForm(null)
 
@@ -95,6 +99,7 @@ export function ReposScreen({ repos, categories, onBack, onSave, onDelete }: Rep
         url: form.url.trim(),
         relay: form.relay,
         categoryId: form.categoryId,
+        paused: form.paused,
       })
       closeForm()
     } finally {
@@ -130,7 +135,16 @@ export function ReposScreen({ repos, categories, onBack, onSave, onDelete }: Rep
               <Card>
                 <CardContent className="flex items-start justify-between gap-3 p-4">
                   <div className="min-w-0">
-                    <p className="truncate font-medium">{repo.name}</p>
+                    <div className="flex min-w-0 items-center gap-2">
+                      <p className={`truncate font-medium ${repo.paused === true ? 'text-muted-foreground' : ''}`}>
+                        {repo.name}
+                      </p>
+                      {repo.paused === true && (
+                        <Badge variant="outline" className="shrink-0">
+                          Paused
+                        </Badge>
+                      )}
+                    </div>
                     <a
                       href={repo.url}
                       target="_blank"
@@ -252,6 +266,25 @@ export function ReposScreen({ repos, categories, onBack, onSave, onDelete }: Rep
                 Forgejo/Gitea. Requires a ScraperAPI API key — set it in Settings (3-dot menu).
                 Each lookup through the proxy uses API credits — use with public repositories
                 only.
+              </p>
+            </div>
+            <div className="grid gap-2">
+              <div className="flex items-center gap-2">
+                <Checkbox
+                  id="repo-paused"
+                  checked={form?.paused ?? false}
+                  onCheckedChange={(v) => setForm((f) => (f ? { ...f, paused: v === true } : f))}
+                />
+                <Label
+                  htmlFor="repo-paused"
+                  className="text-sm font-normal leading-none"
+                >
+                  Pause tracking
+                </Label>
+              </div>
+              <p className="text-xs text-muted-foreground">
+                Excludes this repository from bulk update checks and pending counts. All of its
+                data is kept — resume anytime here or from the main list.
               </p>
             </div>
           </div>

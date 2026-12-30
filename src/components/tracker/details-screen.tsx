@@ -67,9 +67,16 @@ export function DetailsScreen({
           <Button variant="ghost" size="icon" onClick={onBack} aria-label="Back to main screen">
             <ArrowLeft className="h-5 w-5" aria-hidden />
           </Button>
-          <h1 className="min-w-0 truncate text-lg font-semibold" title={repo.name}>
-            {repo.name}
-          </h1>
+          <div className="flex min-w-0 items-center gap-2">
+            <h1 className="min-w-0 truncate text-lg font-semibold" title={repo.name}>
+              {repo.name}
+            </h1>
+            {repo.paused === true && (
+              <Badge variant="outline" className="shrink-0">
+                Paused
+              </Badge>
+            )}
+          </div>
         </div>
         <div className="flex shrink-0 items-center gap-1">
           {pending && (

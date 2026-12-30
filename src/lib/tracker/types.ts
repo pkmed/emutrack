@@ -70,6 +70,12 @@ export interface TrackedRepo {
   relay?: boolean
   /** Optional category grouping; null/undefined means uncategorized. */
   categoryId?: string | null
+  /**
+   * Tracking disabled by the user: excluded from bulk checks and pending
+   * counts, but all data (acknowledged, latest, errors) is kept so resuming
+   * restores the previous state. Absent/undefined means actively tracked.
+   */
+  paused?: boolean
 }
 
 /** JSON backup schema (spec version 1 — extended additively with categories). */
@@ -98,6 +104,8 @@ export interface ExportedRepo {
   relay?: boolean
   /** Category this repo belongs to, referenced by name; null/absent = uncategorized. */
   category?: string | null
+  /** True when tracking is disabled for this repo; absent = actively tracked (additive v1 field). */
+  paused?: boolean
 }
 
 /** A release is pending when its identity differs from the last acknowledged one. */
@@ -109,6 +117,15 @@ export function isPending(repo: TrackedRepo): boolean {
     return repo.latest.releaseId !== ack.releaseId
   }
   return repo.latest.tag !== ack.tag
+}
+
+/**
+ * Pending state surfaced in the main list: paused repos are silenced (no
+ * badges, borders, counts, or "Mark as seen") until the user resumes them.
+ * The details screen always shows the unfiltered isPending() state.
+ */
+export function isPendingVisible(repo: TrackedRepo): boolean {
+  return repo.paused !== true && isPending(repo)
 }
 
 export function newId(): string {

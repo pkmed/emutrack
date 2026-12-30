@@ -82,6 +82,7 @@ function repoFromExport(e: ExportedRepo, categoryId: string | null): TrackedRepo
     lastError: null,
     lastStatus: 'idle',
     relay: e.relay === true,
+    paused: e.paused === true,
     categoryId,
   }
 }
@@ -147,6 +148,7 @@ function validateImportFile(
       lastAcknowledgedPublishedAt:
         typeof item.lastAcknowledgedPublishedAt === 'string' ? item.lastAcknowledgedPublishedAt : null,
       relay: item.relay === true,
+      paused: item.paused === true,
       category:
         typeof item.category === 'string' && item.category.trim().length > 0
           ? item.category.trim()
@@ -229,6 +231,7 @@ export default function EmuTrackApp() {
           url: draft.url,
           relay: draft.relay,
           categoryId: draft.categoryId,
+          paused: draft.paused,
         })
         toast.success('Repository updated')
       } else {
@@ -242,6 +245,7 @@ export default function EmuTrackApp() {
           lastError: null,
           lastStatus: 'idle',
           relay: draft.relay,
+          paused: draft.paused,
           categoryId: draft.categoryId,
         }
         applyRepos([...reposRef.current, repo])
@@ -313,7 +317,11 @@ export default function EmuTrackApp() {
   const checkMany = useCallback(
     async (ids: string[], scopeKey?: string) => {
       if (bulkRef.current) return
-      const targets = ids.filter((id) => reposRef.current.some((r) => r.id === id))
+      // Paused repos never join a bulk run, even if a stale caller passes them.
+      const targets = ids.filter((id) => {
+        const repo = reposRef.current.find((r) => r.id === id)
+        return repo !== undefined && repo.paused !== true
+      })
       if (targets.length === 0) return
       bulkRef.current = true
       setBulkScopeKey(scopeKey ?? null)
@@ -369,6 +377,18 @@ export default function EmuTrackApp() {
         },
       })
       toast.success(`Marked ${repo.latest.tag} as seen`)
+    },
+    [mutateRepo]
+  )
+
+  /** Toggle per-repo tracking on/off; paused state is kept across reloads. */
+  const togglePaused = useCallback(
+    (id: string) => {
+      const repo = reposRef.current.find((r) => r.id === id)
+      if (!repo) return
+      const paused = repo.paused !== true
+      void mutateRepo(id, { paused })
+      toast.success(paused ? `Tracking paused for ${repo.name}` : `Tracking resumed for ${repo.name}`)
     },
     [mutateRepo]
   )
@@ -456,6 +476,7 @@ export default function EmuTrackApp() {
           lastAcknowledgedTitle: r.acknowledged?.title ?? null,
           lastAcknowledgedPublishedAt: r.acknowledged?.publishedAt ?? null,
           ...(r.relay ? { relay: true } : {}),
+          ...(r.paused ? { paused: true } : {}),
           category: catName,
         }
       }),
@@ -655,6 +676,7 @@ export default function EmuTrackApp() {
               onCheckMany={(ids, scopeKey) => void checkMany(ids, scopeKey)}
               onCheckRepo={(id) => void checkRepo(id)}
               onMarkSeen={markSeen}
+              onTogglePaused={togglePaused}
               onOpenDetails={(id) => setView({ name: 'details', repoId: id })}
               onManageRepos={() => setView({ name: 'repos' })}
             />

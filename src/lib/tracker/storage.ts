@@ -53,9 +53,10 @@ export async function loadRepos(): Promise<TrackedRepo[]> {
     const req = tx.objectStore(STORE).getAll()
     req.onsuccess = () => {
       const rows = (req.result ?? []) as TrackedRepo[]
-      // Normalize rows written before categories existed.
+      // Normalize rows written before categories / pause existed.
       for (const row of rows) {
         if (row.categoryId === undefined) row.categoryId = null
+        if (row.paused === undefined) row.paused = false
       }
       rows.sort((a, b) => a.name.localeCompare(b.name))
       resolve(rows)

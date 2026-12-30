@@ -1,13 +1,13 @@
 'use client'
 
 import { useState } from 'react'
-import { CircleAlert, Eye, Loader2, RefreshCw, Search, X } from 'lucide-react'
+import { CircleAlert, Eye, Loader2, Pause, Play, RefreshCw, Search, X } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { Skeleton } from '@/components/ui/skeleton'
-import { isPending, type Category, type TrackedRepo } from '@/lib/tracker/types'
+import { isPendingVisible, type Category, type TrackedRepo } from '@/lib/tracker/types'
 import { timeAgo } from '@/lib/tracker/format'
 
 interface MainScreenProps {
@@ -22,6 +22,7 @@ interface MainScreenProps {
   onCheckMany: (ids: string[], scopeKey?: string) => void
   onCheckRepo: (id: string) => void
   onMarkSeen: (id: string) => void
+  onTogglePaused: (id: string) => void
   onOpenDetails: (id: string) => void
   onManageRepos: () => void
 }
@@ -61,13 +62,13 @@ function scopeIds(tab: Tab, repos: TrackedRepo[]): TrackedRepo[] {
 }
 
 /**
- * Repositories with unseen releases always float to the top; both groups
- * (pending and seen) are ordered by name ascending.
+ * Repositories with visible unseen releases float to the top; both groups
+ * (pending and seen, paused included) are ordered by name ascending.
  */
 function sortPendingFirst(repos: TrackedRepo[]): TrackedRepo[] {
   return [...repos].sort((a, b) => {
-    const pa = isPending(a) ? 0 : 1
-    const pb = isPending(b) ? 0 : 1
+    const pa = isPendingVisible(a) ? 0 : 1
+    const pb = isPendingVisible(b) ? 0 : 1
     if (pa !== pb) return pa - pb
     return a.name.localeCompare(b.name)
   })
@@ -75,6 +76,7 @@ function sortPendingFirst(repos: TrackedRepo[]): TrackedRepo[] {
 
 function statusLine(repo: TrackedRepo, checking: boolean): { text: string; error: boolean } {
   if (checking) return { text: 'Checking…', error: false }
+  if (repo.paused === true) return { text: 'Tracking paused', error: false }
   if (repo.lastStatus === 'error' && repo.lastError) {
     return { text: `Check failed: ${repo.lastError}`, error: true }
   }
@@ -131,6 +133,7 @@ export function MainScreen({
   onCheckMany,
   onCheckRepo,
   onMarkSeen,
+  onTogglePaused,
   onOpenDetails,
   onManageRepos,
 }: MainScreenProps) {
@@ -206,7 +209,8 @@ export function MainScreen({
         )
       : scoped
   )
-  const scopeIdList = scoped.map((r) => r.id)
+  /** Bulk checks skip paused repos entirely. */
+  const checkableIds = scoped.filter((r) => r.paused !== true).map((r) => r.id)
   const activeScopeKey = tabKey(activeTab)
   const checkingThisTab = bulkScopeKey === activeScopeKey
 
@@ -220,7 +224,7 @@ export function MainScreen({
         >
           {tabs.map((tab) => {
             const inTab = scopeIds(tab, repos)
-            const pending = inTab.filter(isPending).length
+            const pending = inTab.filter(isPendingVisible).length
             return (
               <TabButton
                 key={tabKey(tab)}
@@ -261,8 +265,8 @@ export function MainScreen({
         </div>
         <Button
           variant="outline"
-          onClick={() => onCheckMany(scopeIdList, activeScopeKey)}
-          disabled={bulkActive || scopeIdList.length === 0}
+          onClick={() => onCheckMany(checkableIds, activeScopeKey)}
+          disabled={bulkActive || checkableIds.length === 0}
           className="w-full sm:w-auto"
         >
           {checkingThisTab ? (
@@ -292,7 +296,8 @@ export function MainScreen({
         <ul className="flex flex-col gap-3" aria-label="Tracked repositories">
           {filtered.map((repo) => {
             const checking = checkingIds.has(repo.id)
-            const pending = isPending(repo)
+            const paused = repo.paused === true
+            const pending = isPendingVisible(repo)
             const status = statusLine(repo, checking)
             return (
               <li key={repo.id}>
@@ -308,13 +313,17 @@ export function MainScreen({
                     }
                   }}
                   className={`cursor-pointer transition-colors hover:border-ring/50 focus-visible:outline-2 focus-visible:outline-ring ${
-                    pending ? 'border-amber-500/40' : undefined
-                  }`}
+                    pending ? 'border-amber-500/40' : ''
+                  } ${paused ? 'opacity-60' : ''}`}
                 >
                   <CardContent className="flex flex-col gap-3 p-4">
                     <div className="flex items-center justify-between gap-2">
                       <span className="min-w-0 truncate font-medium">{repo.name}</span>
-                      {pending ? (
+                      {paused ? (
+                        <Badge variant="outline" className="shrink-0">
+                          Paused
+                        </Badge>
+                      ) : pending ? (
                         <Badge className="shrink-0 border-amber-500/30 bg-amber-500/15 text-amber-600 dark:text-amber-400">
                           New release
                         </Badge>
@@ -355,19 +364,42 @@ export function MainScreen({
                         ) : null}
                         <span className="line-clamp-2">{status.text}</span>
                       </p>
-                      {pending && (
+                      <div className="flex shrink-0 items-center gap-1">
+                        {pending && (
+                          <Button
+                            size="sm"
+                            onClick={(e) => {
+                              e.stopPropagation()
+                              onMarkSeen(repo.id)
+                            }}
+                            className="shrink-0"
+                          >
+                            <Eye className="h-4 w-4" aria-hidden />
+                            Mark as seen
+                          </Button>
+                        )}
                         <Button
-                          size="sm"
+                          variant="ghost"
+                          size="icon"
+                          className="h-8 w-8"
                           onClick={(e) => {
                             e.stopPropagation()
-                            onMarkSeen(repo.id)
+                            onTogglePaused(repo.id)
                           }}
-                          className="shrink-0"
+                          aria-label={
+                            paused
+                              ? `Resume tracking for ${repo.name}`
+                              : `Pause tracking for ${repo.name}`
+                          }
+                          title={paused ? 'Resume tracking' : 'Pause tracking'}
                         >
-                          <Eye className="h-4 w-4" aria-hidden />
-                          Mark as seen
+                          {paused ? (
+                            <Play className="h-4 w-4" aria-hidden />
+                          ) : (
+                            <Pause className="h-4 w-4" aria-hidden />
+                          )}
                         </Button>
-                      )}
+                      </div>
                     </div>
                   </CardContent>
                 </Card>
